@@ -13,11 +13,6 @@ import {
 import { BackupScope } from './backup-scope.service';
 import { BackupManifest, ParseStreamResult } from './backup-format';
 
-// CommonJS require 兼容 stream-json
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const StreamJsonParser = require('stream-json/Parser');
-
 function isValidIsoDate(str: any): boolean {
   if (typeof str !== 'string') return false;
   const d = new Date(str);
@@ -59,6 +54,8 @@ export async function parseAndValidateBackupStream(
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   _filename?: string,
 ): Promise<ParseStreamResult> {
+  // 保留原生动态导入，兼容不支持 require(ESM) 的函数加载器。
+  const { parserStream } = await import('stream-json');
   const maxCompressedBytes = parseInt(process.env.BACKUP_MAX_COMPRESSED_BYTES || '104857600', 10);
   const maxDecompressedBytes = parseInt(
     process.env.BACKUP_MAX_UNCOMPRESSED_BYTES || '209715200',
@@ -157,7 +154,7 @@ export async function parseAndValidateBackupStream(
   }
   lastStream = lastStream.pipe(decompressedMeter);
 
-  const jsonParser = new StreamJsonParser({
+  const jsonParser = parserStream({
     packKeys: false,
     packStrings: false,
     packNumbers: false,

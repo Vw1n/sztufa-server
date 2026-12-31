@@ -12,6 +12,7 @@ import {
 } from './import.types';
 import { DEFAULT_LOCATION, UNKNOWN_JERSEY, ImportParser, stableHash } from './import-parser';
 import { ImportWriter, getImportTransactionOptions } from './import-writer';
+import { getStudioResult, inspectStudioResult, writeStudioResult } from './studio-result-import';
 
 export type {
   ImportEntityCounts,
@@ -30,6 +31,8 @@ export class ImportService {
   ) {}
 
   async previewFiles(files: Express.Multer.File[]): Promise<ImportPreview> {
+    const studio = getStudioResult(files);
+    if (studio) return (await inspectStudioResult(this.prisma, studio)).preview;
     const normalized = ImportParser.normalizeFiles(files);
     const records = ImportParser.countRecords(normalized);
     const create = ImportParser.emptyCounts();
@@ -108,6 +111,42 @@ export class ImportService {
     username: string,
     expectedDigest?: string,
   ): Promise<ImportExecutionResult> {
+    const studio = getStudioResult(files);
+    if (studio) {
+      const { summary, seasonId } = await this.prisma.$transaction(
+        async (tx) => {
+          const result = await inspectStudioResult(tx, studio);
+          if (result.preview.digest !== expectedDigest) {
+            throw new BadRequestException('文件或目标比赛已变化，请重新预检。');
+          }
+          const { match, snapshot } = await writeStudioResult(tx, result);
+          const undoPayload = this.emptyUndoPayload();
+          undoPayload.affectedSeasonIds.push(result.data.seasonId);
+          if (snapshot) undoPayload.updated.matches.push(snapshot);
+          else undoPayload.created.matchIds.push(match.id);
+          const summary = {
+            digest: result.preview.digest,
+            created: { ...result.preview.create },
+            updated: { ...result.preview.update },
+            warnings: result.preview.warnings,
+          };
+          await this.auditLogService.log(username, 'IMPORT_HISTORY_JSON', '导入现场记分台赛果', tx);
+          await tx.historyImportBatch.create({
+            data: {
+              digest: summary.digest,
+              username,
+              summary,
+              undoPayload: JSON.parse(JSON.stringify(undoPayload)),
+            },
+          });
+          return { summary, seasonId: result.data.seasonId };
+        },
+        { ...getImportTransactionOptions(), isolationLevel: 'Serializable' },
+      );
+      const stats = await this.seasonStatistics.computeAndCache(seasonId);
+      if (!stats.success) summary.warnings.push('赛果已写入，但赛季统计刷新失败。');
+      return summary;
+    }
     const normalized = ImportParser.normalizeFiles(files);
     if (normalized.errors.length > 0) {
       throw new BadRequestException(normalized.errors);
@@ -534,6 +573,12 @@ export class ImportService {
         }
         if (snapshot.events.length > 0) {
           await tx.matchEvent.createMany({ data: snapshot.events as any });
+        }
+        if (snapshot.lineups) {
+          await tx.matchLineup.deleteMany({ where: { matchId: snapshot.id } });
+          if (snapshot.lineups.length > 0) {
+            await tx.matchLineup.createMany({ data: snapshot.lineups });
+          }
         }
       }
 

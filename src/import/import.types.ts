@@ -104,6 +104,7 @@ export interface MatchUndoSnapshot {
   data: JsonRecord;
   goals: JsonRecord[];
   events: JsonRecord[];
+  lineups?: Array<{ matchId: string; playerId: string; teamType: string; lineupType: string }>;
 }
 
 export interface ImportUndoPayload {
